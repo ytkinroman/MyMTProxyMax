@@ -131,6 +131,7 @@ TELEGRAM_INTERVAL=6
 TELEGRAM_ALERTS_ENABLED="true"
 TELEGRAM_SERVER_LABEL="MTProxyMax"
 AUTO_UPDATE_ENABLED="true"
+APP_LANGUAGE="en"
 
 # Auto-rotate and backup retention (v1.0.7)
 SECRET_AUTO_ROTATE_DAYS="0"     # 0 = disabled; otherwise rotate secrets older than N days
@@ -152,6 +153,49 @@ REPLICATION_LOG="/var/log/mtproxymax-sync.log"
 TERM_WIDTH=$(tput cols 2>/dev/null || echo 60)
 [ "$TERM_WIDTH" -gt 80 ] && TERM_WIDTH=80
 [ "$TERM_WIDTH" -lt 40 ] && TERM_WIDTH=60
+
+# Interface language helpers
+normalize_language() {
+    local raw="${1:-}" lower
+    lower="${raw,,}"
+    case "$lower" in
+        en|eng|english) echo "en" ;;
+        ru|rus|russian|русский|Русский|РУССКИЙ) echo "ru" ;;
+        *) return 1 ;;
+    esac
+}
+
+is_ru() {
+    [ "${APP_LANGUAGE:-en}" = "ru" ]
+}
+
+language_name() {
+    case "${APP_LANGUAGE:-en}" in
+        ru) echo "Русский" ;;
+        *) echo "English" ;;
+    esac
+}
+
+set_app_language() {
+    local requested="${1:-}" normalized
+    if ! normalized=$(normalize_language "$requested"); then
+        if is_ru; then
+            log_error "Неизвестный язык: ${requested:-пусто}. Используйте: en или ru"
+        else
+            log_error "Unknown language: ${requested:-empty}. Use: en or ru"
+        fi
+        return 1
+    fi
+
+    APP_LANGUAGE="$normalized"
+    save_settings
+
+    if is_ru; then
+        log_success "Язык интерфейса: Русский"
+    else
+        log_success "Interface language: English"
+    fi
+}
 
 # ── Section 3: TUI Drawing Functions ────────────────────────
 
@@ -247,15 +291,22 @@ draw_header() {
 # Draw a status indicator
 draw_status() {
     local status="$1" label="${2:-}"
+    local running_label="RUNNING" stopped_label="STOPPED" starting_label="STARTING" unknown_label="UNKNOWN"
+    if is_ru; then
+        running_label="РАБОТАЕТ"
+        stopped_label="ОСТАНОВЛЕН"
+        starting_label="ЗАПУСК"
+        unknown_label="НЕИЗВЕСТНО"
+    fi
     case "$status" in
         running|up|true|enabled|active)
-            echo -e "${BRIGHT_GREEN}${SYM_OK}${NC} ${GREEN}${label:-RUNNING}${NC}" ;;
+            echo -e "${BRIGHT_GREEN}${SYM_OK}${NC} ${GREEN}${label:-$running_label}${NC}" ;;
         stopped|down|false|disabled|inactive)
-            echo -e "${BRIGHT_RED}${SYM_OK}${NC} ${RED}${label:-STOPPED}${NC}" ;;
+            echo -e "${BRIGHT_RED}${SYM_OK}${NC} ${RED}${label:-$stopped_label}${NC}" ;;
         starting|pending|warning)
-            echo -e "${BRIGHT_YELLOW}${SYM_OK}${NC} ${YELLOW}${label:-STARTING}${NC}" ;;
+            echo -e "${BRIGHT_YELLOW}${SYM_OK}${NC} ${YELLOW}${label:-$starting_label}${NC}" ;;
         *)
-            echo -e "${DIM}${SYM_OK}${NC} ${DIM}${label:-UNKNOWN}${NC}" ;;
+            echo -e "${DIM}${SYM_OK}${NC} ${DIM}${label:-$unknown_label}${NC}" ;;
     esac
 }
 
@@ -310,7 +361,15 @@ read_choice() {
     local default="${2:-}"
     # Drain any stale input (e.g., leftover escape-sequence bytes)
     read -rn 256 -t 0.05 _ 2>/dev/null || true
-    echo -en "\n  Enter ${prompt,,}" >&2
+    if is_ru; then
+        local ru_prompt="$prompt"
+        case "$prompt" in
+            Choice|choice) ru_prompt="выбор" ;;
+        esac
+        echo -en "\n  Введите ${ru_prompt}" >&2
+    else
+        echo -en "\n  Enter ${prompt,,}" >&2
+    fi
     [ -n "$default" ] && echo -en " [${default}]" >&2
     echo -en ": " >&2
     local choice
@@ -333,7 +392,11 @@ typing_effect() {
 # Press any key prompt
 press_any_key() {
     echo ""
-    echo -en "  ${DIM}Press any key to continue...${NC}"
+    if is_ru; then
+        echo -en "  ${DIM}Нажмите любую клавишу, чтобы продолжить...${NC}"
+    else
+        echo -en "  ${DIM}Press any key to continue...${NC}"
+    fi
     read -rsn1
     # Drain leftover bytes from multi-byte keys (arrow/function keys send escape sequences)
     read -rn 256 -t 0.05 _ 2>/dev/null || true
@@ -632,6 +695,9 @@ TELEGRAM_SERVER_LABEL='${TELEGRAM_SERVER_LABEL}'
 # Auto-Update
 AUTO_UPDATE_ENABLED='${AUTO_UPDATE_ENABLED}'
 
+# Interface
+APP_LANGUAGE='${APP_LANGUAGE}'
+
 # Secret auto-rotate (v1.0.7)
 SECRET_AUTO_ROTATE_DAYS='${SECRET_AUTO_ROTATE_DAYS}'
 BACKUP_RETENTION_DAYS='${BACKUP_RETENTION_DAYS}'
@@ -681,7 +747,7 @@ load_settings() {
             PROXY_SECRET_URL|PROXY_CONFIG_V4_URL|PROXY_CONFIG_V6_URL|\
             TELEGRAM_ENABLED|TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID|\
             TELEGRAM_INTERVAL|TELEGRAM_ALERTS_ENABLED|TELEGRAM_SERVER_LABEL|\
-            AUTO_UPDATE_ENABLED|SECRET_AUTO_ROTATE_DAYS|BACKUP_RETENTION_DAYS|\
+            AUTO_UPDATE_ENABLED|APP_LANGUAGE|SECRET_AUTO_ROTATE_DAYS|BACKUP_RETENTION_DAYS|\
             REPLICATION_ENABLED|REPLICATION_ROLE|REPLICATION_SYNC_INTERVAL|\
             REPLICATION_SSH_PORT|REPLICATION_SSH_USER|REPLICATION_DELETE_EXTRA|REPLICATION_SSH_KEY_PATH|REPLICATION_EXCLUDE|\
             REPLICATION_RESTART_ON_CHANGE|REPLICATION_LOG)
@@ -699,6 +765,7 @@ load_settings() {
     [[ "$PROXY_PROTOCOL" == "true" ]] || PROXY_PROTOCOL="false"
     [[ "$GEOBLOCK_MODE" == "whitelist" ]] || GEOBLOCK_MODE="blacklist"
     [[ "$UNKNOWN_SNI_ACTION" == "drop" ]] || UNKNOWN_SNI_ACTION="mask"
+    [[ "$APP_LANGUAGE" =~ ^(en|ru)$ ]] || APP_LANGUAGE="en"
     [[ "$TELEGRAM_INTERVAL" =~ ^[0-9]+$ ]] || TELEGRAM_INTERVAL=6
     [[ "$TELEGRAM_CHAT_ID" =~ ^-?[0-9]+$ ]] || TELEGRAM_CHAT_ID=""
 
@@ -4327,7 +4394,7 @@ _mtproxymax_completion() {
 
     # Top-level commands
     if [ "$COMP_CWORD" -eq 1 ]; then
-        local cmds="start stop restart status menu install uninstall secret upstream port ip domain mask-backend mask-relay-bytes tg-urls adtag traffic connections metrics logs health doctor info maintenance ban unban bans migrate changelog backup restore backups config uptime notify port-check profile auto-rotate template sweep tune verify history completion speedtest telegram replication rebuild update engine geoblock sni-policy"
+        local cmds="start stop restart status menu install uninstall secret upstream port ip domain language lang locale mask-backend mask-relay-bytes tg-urls adtag traffic connections metrics logs health doctor info maintenance ban unban bans migrate changelog backup restore backups config uptime notify port-check profile auto-rotate template sweep tune verify history completion speedtest telegram replication rebuild update engine geoblock sni-policy"
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
     fi
@@ -4365,6 +4432,9 @@ _mtproxymax_completion() {
             ;;
         maintenance)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "on off status" -- "${cur}") )
+            ;;
+        language|lang|locale)
+            [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "get set en ru" -- "${cur}") )
             ;;
         telegram)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "setup status test disable remove interval label alerts" -- "${cur}") )
@@ -7384,10 +7454,26 @@ replication_promote() {
 # ── Section 15: Installation Wizard ──────────────────────────
 
 run_installer() {
+    [ -f "$SETTINGS_FILE" ] && load_settings
     show_banner
 
-    echo -e "  ${BRIGHT_GREEN}Welcome to MTProxyMax — the ultimate Telegram proxy manager${NC}"
-    echo -e "  ${DIM}by SamNet Technologies${NC}"
+    if [ ! -f "$SETTINGS_FILE" ]; then
+        echo -e "  ${BOLD}Interface language / Язык интерфейса${NC}"
+        echo -e "  ${DIM}[1]${NC} English"
+        echo -e "  ${DIM}[2]${NC} Русский"
+        local _install_lang
+        _install_lang=$(read_choice "Choice" "1")
+        [ "$_install_lang" = "2" ] && APP_LANGUAGE="ru"
+        echo ""
+    fi
+
+    if is_ru; then
+        echo -e "  ${BRIGHT_GREEN}Добро пожаловать в MTProxyMax — менеджер Telegram-прокси${NC}"
+        echo -e "  ${DIM}SamNet Technologies${NC}"
+    else
+        echo -e "  ${BRIGHT_GREEN}Welcome to MTProxyMax — the ultimate Telegram proxy manager${NC}"
+        echo -e "  ${DIM}by SamNet Technologies${NC}"
+    fi
     echo ""
 
     check_root "$@"
@@ -8023,6 +8109,83 @@ list_backups() {
 }
 
 show_cli_help() {
+    if is_ru; then
+        echo ""
+        echo -e "  ${BRIGHT_CYAN}${BOLD}MTProxyMax${NC} ${DIM}v${VERSION}${NC} — менеджер Telegram MTProto-прокси"
+        echo -e "  ${DIM}SamNet Technologies${NC}"
+        echo ""
+        echo -e "  ${BOLD}Использование:${NC} mtproxymax <команда> [параметры]"
+        echo ""
+        echo -e "  ${BOLD}Прокси:${NC}"
+        echo -e "    ${GREEN}start${NC}              Запустить прокси"
+        echo -e "    ${GREEN}stop${NC}               Остановить прокси"
+        echo -e "    ${GREEN}restart${NC}            Перезапустить прокси"
+        echo -e "    ${GREEN}status${NC} [--json]    Показать статус"
+        echo ""
+        echo -e "  ${BOLD}Пользовательские ключи:${NC}"
+        echo -e "    ${GREEN}secret add${NC} <label>            Добавить ключ"
+        echo -e "    ${GREEN}secret add-batch${NC} <l1> ...     Добавить несколько ключей"
+        echo -e "    ${GREEN}secret remove${NC} <label>         Удалить ключ"
+        echo -e "    ${GREEN}secret list${NC}                   Список ключей"
+        echo -e "    ${GREEN}secret rotate${NC} <label>         Перевыпустить ключ"
+        echo -e "    ${GREEN}secret link${NC} [label]           Показать ссылку прокси"
+        echo -e "    ${GREEN}secret qr${NC} [label]             Показать QR-код"
+        echo -e "    ${GREEN}secret enable|disable${NC} <label> Включить или отключить ключ"
+        echo -e "    ${GREEN}secret limits${NC} [label]         Показать лимиты"
+        echo -e "    ${GREEN}secret setlimit${NC} <label> conns|ips|quota|expires <value>"
+        echo -e "    ${GREEN}secret setlimits${NC} <label> <conns> <ips> <quota> [expires]"
+        echo -e "    ${GREEN}secret reset-traffic${NC} <label|all>  Сбросить счетчики трафика"
+        echo -e "    ${GREEN}secret info/search/top/stats${NC}       Аналитика и поиск"
+        echo -e "    ${GREEN}secret tag/untag/tags${NC}              Теги пользователей"
+        echo -e "    ${GREEN}secret archive/unarchive/archives${NC}  Архивирование"
+        echo ""
+        echo -e "  ${BOLD}Маршрутизация и безопасность:${NC}"
+        echo -e "    ${GREEN}upstream list|add|remove|enable|disable|test${NC}  Цепочка SOCKS/direct upstream"
+        echo -e "    ${GREEN}geoblock${NC} [add|remove|list|clear]              Геоблокировка"
+        echo -e "    ${GREEN}sni-policy${NC} [mask|drop]                         Политика неизвестного SNI"
+        echo -e "    ${GREEN}maintenance${NC} [on|off|status]                    Режим обслуживания"
+        echo -e "    ${GREEN}ban/unban/bans${NC}                                 IP/CIDR banlist"
+        echo ""
+        echo -e "  ${BOLD}Настройки:${NC}"
+        echo -e "    ${GREEN}port${NC} [get|<number>]       Показать или изменить порт"
+        echo -e "    ${GREEN}ip${NC} [get|auto|<address>]   Показать, сбросить или задать IP/домен для ссылок"
+        echo -e "    ${GREEN}domain${NC} [get|clear|<host>] Изменить FakeTLS-домен"
+        echo -e "    ${GREEN}language${NC} [get|set <en|ru>] Показать или изменить язык интерфейса"
+        echo -e "    ${GREEN}mask-backend${NC} [host:port]  Backend для маскировки непрофильного TLS-трафика"
+        echo -e "    ${GREEN}mask-relay-bytes${NC} [N|0|clear]  Лимит relay-байтов маскировки"
+        echo -e "    ${GREEN}tg-urls${NC} [get|set <field> <url>|clear]  Пользовательские URL Telegram"
+        echo -e "    ${GREEN}adtag${NC} [set <hex>|remove|view]           Управление ad-tag"
+        echo -e "    ${GREEN}auto-rotate${NC} [N|off]                     Авторотация старых ключей"
+        echo -e "    ${GREEN}template${NC} save|list|delete|apply          Шаблоны лимитов"
+        echo -e "    ${GREEN}profile${NC} save|load|list|delete <name>     Профили конфигурации"
+        echo -e "    ${GREEN}tune${NC} list|get|set|clear                  Разрешенный тюнинг движка"
+        echo ""
+        echo -e "  ${BOLD}Мониторинг:${NC}"
+        echo -e "    ${GREEN}traffic${NC}                 Трафик по пользователям"
+        echo -e "    ${GREEN}connections${NC}             Активные соединения"
+        echo -e "    ${GREEN}metrics${NC} [live seconds]  Метрики движка"
+        echo -e "    ${GREEN}doctor${NC}                  Комплексная диагностика"
+        echo -e "    ${GREEN}verify${NC}                  Проверка установки end-to-end"
+        echo -e "    ${GREEN}logs${NC}                    Поток логов контейнера"
+        echo -e "    ${GREEN}health${NC}                  Быстрая проверка здоровья"
+        echo -e "    ${GREEN}uptime${NC}                  Однострочный статус для скриптов"
+        echo -e "    ${GREEN}info${NC}                    Полный обзор сервера"
+        echo -e "    ${GREEN}history${NC} [lines]         Журнал изменений конфигурации"
+        echo -e "    ${GREEN}port-check${NC}              Проверка доступности порта извне"
+        echo -e "    ${GREEN}speedtest${NC}               Тест исходящей скорости/задержки"
+        echo ""
+        echo -e "  ${BOLD}Telegram, бэкапы и обновления:${NC}"
+        echo -e "    ${GREEN}telegram setup|status|test|disable|remove|interval|label|alerts${NC}"
+        echo -e "    ${GREEN}backup --encrypt${NC} / ${GREEN}backup autoclean${NC} [days]"
+        echo -e "    ${GREEN}restore${NC} <backup_file> / ${GREEN}migrate export|import${NC}"
+        echo -e "    ${GREEN}replication setup|status|add|remove|list|enable|disable|sync|test|logs|reset|promote${NC}"
+        echo -e "    ${GREEN}engine status|rebuild${NC} / ${GREEN}update${NC} / ${GREEN}completion${NC}"
+        echo ""
+        echo -e "  ${DIM}Интерактивное меню: mtproxymax или mtproxymax menu${NC}"
+        echo ""
+        return
+    fi
+
     echo ""
     echo -e "  ${BRIGHT_CYAN}${BOLD}MTProxyMax${NC} ${DIM}v${VERSION}${NC} — The Ultimate Telegram Proxy Manager"
     echo -e "  ${DIM}by SamNet Technologies${NC}"
@@ -8089,6 +8252,7 @@ show_cli_help() {
     echo -e "    ${GREEN}port${NC} [get|<number>]       Show or change proxy port"
     echo -e "    ${GREEN}ip${NC} [get|auto|<address>]   Show, reset, or set custom IP/domain for links"
     echo -e "    ${GREEN}domain${NC} [get|clear|<host>] Show, clear, or change FakeTLS domain"
+    echo -e "    ${GREEN}language${NC} [get|set <en|ru>] Show or change interface language"
     echo -e "    ${GREEN}mask-backend${NC} [host:port]  Show or set mask backend for non-proxy traffic"
     echo -e "    ${GREEN}mask-relay-bytes${NC} [N|0|clear]  Max bytes per direction on mask relay (0=unlimited)"
     echo -e "    ${GREEN}tg-urls${NC} [get|set <field> <url>|clear]  Custom Telegram infrastructure URLs (restricted regions)"
@@ -8381,19 +8545,27 @@ show_status() {
         connections=0
     fi
 
-    draw_box_line "  ${BOLD}Engine:${NC} telemt v$(get_telemt_version)  ${BOLD}Status:${NC} ${status_str}" "$w"
-    draw_box_line "  ${BOLD}Port:${NC}   ${PROXY_PORT}            ${BOLD}Uptime:${NC} ${uptime_str}" "$w"
-    draw_box_line "  ${BOLD}Domain:${NC} ${PROXY_DOMAIN}" "$w"
-    draw_box_line "  ${BOLD}Traffic:${NC} ${SYM_DOWN} $(format_bytes "$traffic_in")  ${SYM_UP} $(format_bytes "$traffic_out")" "$w"
-    draw_box_line "  ${BOLD}Connections:${NC} ${connections}" "$w"
-
     # Count secrets
     local active=0 disabled=0
     local i
     for i in "${!SECRETS_ENABLED[@]}"; do
         [ "${SECRETS_ENABLED[$i]}" = "true" ] && active=$((active+1)) || disabled=$((disabled+1))
     done
-    draw_box_line "  ${BOLD}Secrets:${NC} ${active} active / ${disabled} disabled" "$w"
+    local lbl_engine="Engine" lbl_status="Status" lbl_port="Port" lbl_uptime="Uptime"
+    local lbl_domain="Domain" lbl_traffic="Traffic" lbl_connections="Connections" lbl_secrets="Secrets"
+    local active_word="active" disabled_word="disabled"
+    if is_ru; then
+        lbl_engine="Движок"; lbl_status="Статус"; lbl_port="Порт"; lbl_uptime="Аптайм"
+        lbl_domain="Домен"; lbl_traffic="Трафик"; lbl_connections="Соединения"; lbl_secrets="Ключи"
+        active_word="активно"; disabled_word="отключено"
+    fi
+
+    draw_box_line "  ${BOLD}${lbl_engine}:${NC} telemt v$(get_telemt_version)  ${BOLD}${lbl_status}:${NC} ${status_str}" "$w"
+    draw_box_line "  ${BOLD}${lbl_port}:${NC}   ${PROXY_PORT}            ${BOLD}${lbl_uptime}:${NC} ${uptime_str}" "$w"
+    draw_box_line "  ${BOLD}${lbl_domain}:${NC} ${PROXY_DOMAIN}" "$w"
+    draw_box_line "  ${BOLD}${lbl_traffic}:${NC} ${SYM_DOWN} $(format_bytes "$traffic_in")  ${SYM_UP} $(format_bytes "$traffic_out")" "$w"
+    draw_box_line "  ${BOLD}${lbl_connections}:${NC} ${connections}" "$w"
+    draw_box_line "  ${BOLD}${lbl_secrets}:${NC} ${active} ${active_word} / ${disabled} ${disabled_word}" "$w"
 
     draw_box_bottom "$w"
     echo ""
@@ -8793,6 +8965,36 @@ cli_main() {
                         log_error "Invalid domain format (use valid hostname like cloudflare.com)"
                         return 1
                     fi
+                    ;;
+            esac
+            ;;
+
+        language|lang|locale)
+            load_settings
+            local lang_arg="${1:-get}"
+            case "$lang_arg" in
+                ""|get|status)
+                    if is_ru; then
+                        echo "Текущий язык: $(language_name) (${APP_LANGUAGE:-en})"
+                    else
+                        echo "Current language: $(language_name) (${APP_LANGUAGE:-en})"
+                    fi
+                    ;;
+                set)
+                    check_root
+                    set_app_language "${2:-}"
+                    ;;
+                en|eng|english|EN|ENG|English|ru|rus|russian|RU|RUS|Russian|русский|Русский|РУССКИЙ)
+                    check_root
+                    set_app_language "$lang_arg"
+                    ;;
+                *)
+                    if is_ru; then
+                        log_error "Использование: mtproxymax language [get|set <en|ru>]"
+                    else
+                        log_error "Usage: mtproxymax language [get|set <en|ru>]"
+                    fi
+                    return 1
                     ;;
             esac
             ;;
@@ -9545,6 +9747,7 @@ cli_main() {
             ;;
 
         help|--help|-h)
+            load_settings
             show_cli_help
             ;;
 
@@ -9760,31 +9963,48 @@ show_main_menu() {
             [ "${SECRETS_ENABLED[$i]}" = "true" ] && active=$((active+1)) || disabled=$((disabled+1))
         done
 
-        draw_box_line "  ${BOLD}Engine:${NC} telemt v${_cached_telemt_ver}  ${BOLD}Status:${NC} ${status_str}" "$w"
-        draw_box_line "  ${BOLD}Port:${NC}   ${PROXY_PORT}            ${BOLD}Uptime:${NC} ${uptime_str}" "$w"
-        draw_box_line "  ${BOLD}Domain:${NC} ${PROXY_DOMAIN}" "$w"
-        draw_box_line "  ${BOLD}Traffic:${NC} ${SYM_DOWN} $(format_bytes "$traffic_in")  ${SYM_UP} $(format_bytes "$traffic_out")  ${BOLD}Conns:${NC} ${connections}" "$w"
-        draw_box_line "  ${BOLD}Secrets:${NC} ${active} active / ${disabled} disabled" "$w"
+        local lbl_engine="Engine" lbl_status="Status" lbl_port="Port" lbl_uptime="Uptime"
+        local lbl_domain="Domain" lbl_traffic="Traffic" lbl_conns="Conns" lbl_secrets="Secrets"
+        local active_word="active" disabled_word="disabled" update_badge="⬆  Update available — select [9] to update"
+        local menu_proxy="Proxy Management" menu_secret="Secret Management" menu_links="Share Links & QR"
+        local menu_telegram="Telegram Bot" menu_security="Security & Routing" menu_settings="Settings"
+        local menu_logs="Logs & Traffic" menu_info="Info & Help" menu_about="About & Update"
+        local menu_replication="Replication" menu_uninstall="Uninstall" menu_exit="Exit"
+        if is_ru; then
+            lbl_engine="Движок"; lbl_status="Статус"; lbl_port="Порт"; lbl_uptime="Аптайм"
+            lbl_domain="Домен"; lbl_traffic="Трафик"; lbl_conns="Соед."; lbl_secrets="Ключи"
+            active_word="активно"; disabled_word="отключено"; update_badge="⬆  Доступно обновление — выберите [9]"
+            menu_proxy="Управление прокси"; menu_secret="Управление ключами"; menu_links="Ссылки и QR"
+            menu_telegram="Telegram-бот"; menu_security="Безопасность и маршрутизация"; menu_settings="Настройки"
+            menu_logs="Логи и трафик"; menu_info="Справка и информация"; menu_about="О программе и обновление"
+            menu_replication="Репликация"; menu_uninstall="Удалить"; menu_exit="Выход"
+        fi
+
+        draw_box_line "  ${BOLD}${lbl_engine}:${NC} telemt v${_cached_telemt_ver}  ${BOLD}${lbl_status}:${NC} ${status_str}" "$w"
+        draw_box_line "  ${BOLD}${lbl_port}:${NC}   ${PROXY_PORT}            ${BOLD}${lbl_uptime}:${NC} ${uptime_str}" "$w"
+        draw_box_line "  ${BOLD}${lbl_domain}:${NC} ${PROXY_DOMAIN}" "$w"
+        draw_box_line "  ${BOLD}${lbl_traffic}:${NC} ${SYM_DOWN} $(format_bytes "$traffic_in")  ${SYM_UP} $(format_bytes "$traffic_out")  ${BOLD}${lbl_conns}:${NC} ${connections}" "$w"
+        draw_box_line "  ${BOLD}${lbl_secrets}:${NC} ${active} ${active_word} / ${disabled} ${disabled_word}" "$w"
 
         draw_box_sep "$w"
         if [ -f "$_UPDATE_BADGE" ]; then
-            draw_box_line "  ${YELLOW}${BOLD}⬆  Update available — select [9] to update${NC}" "$w"
+            draw_box_line "  ${YELLOW}${BOLD}${update_badge}${NC}" "$w"
             draw_box_sep "$w"
         fi
         draw_box_empty "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[1]${NC}  Proxy Management" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[2]${NC}  Secret Management" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[3]${NC}  Share Links & QR" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[4]${NC}  Telegram Bot" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[5]${NC}  Security & Routing" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[6]${NC}  Settings" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[7]${NC}  Logs & Traffic" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[8]${NC}  Info & Help" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[9]${NC}  About & Update" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[r]${NC}  Replication" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[1]${NC}  ${menu_proxy}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[2]${NC}  ${menu_secret}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[3]${NC}  ${menu_links}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[4]${NC}  ${menu_telegram}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[5]${NC}  ${menu_security}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[6]${NC}  ${menu_settings}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[7]${NC}  ${menu_logs}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[8]${NC}  ${menu_info}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[9]${NC}  ${menu_about}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[r]${NC}  ${menu_replication}" "$w"
         draw_box_empty "$w"
-        draw_box_line "  ${BRIGHT_RED}[u]${NC}  Uninstall" "$w"
-        draw_box_line "  ${BRIGHT_CYAN}[0]${NC}  Exit" "$w"
+        draw_box_line "  ${BRIGHT_RED}[u]${NC}  ${menu_uninstall}" "$w"
+        draw_box_line "  ${BRIGHT_CYAN}[0]${NC}  ${menu_exit}" "$w"
         draw_box_empty "$w"
         draw_box_sep "$w"
         draw_box_center "${DIM}mtproxymax v${VERSION} | SamNet Technologies${NC}" "$w"
@@ -9814,20 +10034,31 @@ show_main_menu() {
 show_proxy_menu() {
     while true; do
         clear_screen
-        draw_header "PROXY MANAGEMENT"
+        local header="PROXY MANAGEMENT" lbl_status="Status"
+        local opt_start="Start proxy" opt_stop="Stop proxy" opt_restart="Restart proxy"
+        local opt_logs="View logs" opt_health="Health check" opt_maintenance="Toggle maintenance mode"
+        local opt_back="Back" follow_logs_hint="Press Ctrl+C to stop..."
+        if is_ru; then
+            header="УПРАВЛЕНИЕ ПРОКСИ"
+            lbl_status="Статус"
+            opt_start="Запустить прокси"; opt_stop="Остановить прокси"; opt_restart="Перезапустить прокси"
+            opt_logs="Показать логи"; opt_health="Проверка здоровья"; opt_maintenance="Вкл/выкл режим обслуживания"
+            opt_back="Назад"; follow_logs_hint="Нажмите Ctrl+C, чтобы остановить просмотр..."
+        fi
+        draw_header "$header"
         echo ""
         local _pstatus
         docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${CONTAINER_NAME}$" && _pstatus="running" || _pstatus="stopped"
-        echo -e "  Status: $(draw_status "$_pstatus")"
+        echo -e "  ${lbl_status}: $(draw_status "$_pstatus")"
         echo ""
-        echo -e "  ${DIM}[1]${NC} Start proxy"
-        echo -e "  ${DIM}[2]${NC} Stop proxy"
-        echo -e "  ${DIM}[3]${NC} Restart proxy"
-        echo -e "  ${DIM}[4]${NC} View logs"
-        echo -e "  ${DIM}[5]${NC} Health check"
+        echo -e "  ${DIM}[1]${NC} ${opt_start}"
+        echo -e "  ${DIM}[2]${NC} ${opt_stop}"
+        echo -e "  ${DIM}[3]${NC} ${opt_restart}"
+        echo -e "  ${DIM}[4]${NC} ${opt_logs}"
+        echo -e "  ${DIM}[5]${NC} ${opt_health}"
         maintenance_status
-        echo -e "  ${DIM}[m]${NC} Toggle maintenance mode"
-        echo -e "  ${DIM}[0]${NC} Back"
+        echo -e "  ${DIM}[m]${NC} ${opt_maintenance}"
+        echo -e "  ${DIM}[0]${NC} ${opt_back}"
 
         local choice
         choice=$(read_choice "Choice" "0")
@@ -9835,7 +10066,7 @@ show_proxy_menu() {
             1) start_proxy_container || true; press_any_key ;;
             2) stop_proxy_container || true; press_any_key ;;
             3) restart_proxy_container || true; press_any_key ;;
-            4) echo -e "  ${DIM}Press Ctrl+C to stop...${NC}"; docker logs -f --tail 30 "$CONTAINER_NAME" 2>&1 || true; press_any_key ;;
+            4) echo -e "  ${DIM}${follow_logs_hint}${NC}"; docker logs -f --tail 30 "$CONTAINER_NAME" 2>&1 || true; press_any_key ;;
             5) health_check || true; press_any_key ;;
             m|M)
                 if [ -f "$MAINTENANCE_FILE" ]; then
@@ -10368,40 +10599,112 @@ show_telegram_menu() {
     done
 }
 
+show_language_menu() {
+    clear_screen
+    if is_ru; then
+        draw_header "ЯЗЫК ИНТЕРФЕЙСА"
+        echo ""
+        echo -e "  ${BOLD}Текущий язык:${NC} $(language_name)"
+        echo ""
+        echo -e "  ${DIM}[1]${NC} English"
+        echo -e "  ${DIM}[2]${NC} Русский"
+        echo -e "  ${DIM}[0]${NC} Назад"
+    else
+        draw_header "INTERFACE LANGUAGE"
+        echo ""
+        echo -e "  ${BOLD}Current language:${NC} $(language_name)"
+        echo ""
+        echo -e "  ${DIM}[1]${NC} English"
+        echo -e "  ${DIM}[2]${NC} Russian"
+        echo -e "  ${DIM}[0]${NC} Back"
+    fi
+
+    local choice
+    choice=$(read_choice "Choice" "0")
+    case "$choice" in
+        1) set_app_language "en" ;;
+        2) set_app_language "ru" ;;
+        0|"") return ;;
+        *)
+            if is_ru; then
+                log_error "Неверный выбор"
+            else
+                log_error "Invalid choice"
+            fi
+            ;;
+    esac
+    press_any_key
+}
+
 show_settings_menu() {
     while true; do
         clear_screen
-        draw_header "SETTINGS"
+        local header="SETTINGS"
+        local lbl_port="Port" lbl_ip="IP" lbl_domain="Domain" lbl_cpu="CPU" lbl_memory="Memory"
+        local lbl_masking="Masking" lbl_adtag="Ad-tag" lbl_autoupdate="Auto-update" lbl_proxy_proto="PROXY proto"
+        local lbl_engine="Engine" lbl_language="Language"
+        local unlimited="unlimited" not_set="not set" auto="auto"
+        local opt_change_port="Change port" opt_change_ip="Change IP" opt_change_domain="Change domain"
+        local opt_resources="Change resources (CPU/RAM)" opt_masking="Toggle traffic masking"
+        local opt_mask_backend="Set mask backend (host:port for non-proxy traffic)"
+        local opt_mask_bytes="Set mask relay byte cap" opt_adtag="Set ad-tag"
+        local opt_autoupdate="Toggle auto-update" opt_proxy_proto="Toggle PROXY protocol"
+        local opt_engine="Engine Management" opt_view_config="View engine config"
+        local opt_port_check="Port reachability check" opt_profiles="Config profiles"
+        local opt_tg_urls="Custom Telegram URLs (restricted regions)"
+        local opt_rotate="Auto-rotate policy" opt_tuning="Engine tuning (advanced)"
+        local opt_language="Change language" opt_back="Back"
+        if is_ru; then
+            header="НАСТРОЙКИ"
+            lbl_port="Порт"; lbl_ip="IP"; lbl_domain="Домен"; lbl_cpu="CPU"; lbl_memory="Память"
+            lbl_masking="Маскировка"; lbl_adtag="Ad-tag"; lbl_autoupdate="Автообновление"; lbl_proxy_proto="PROXY proto"
+            lbl_engine="Движок"; lbl_language="Язык"
+            unlimited="без ограничений"; not_set="не задан"; auto="авто"
+            opt_change_port="Изменить порт"; opt_change_ip="Изменить IP"; opt_change_domain="Изменить домен"
+            opt_resources="Изменить ресурсы (CPU/RAM)"; opt_masking="Вкл/выкл маскировку трафика"
+            opt_mask_backend="Задать backend маскировки (host:port)"
+            opt_mask_bytes="Задать лимит relay-байтов маскировки"; opt_adtag="Задать ad-tag"
+            opt_autoupdate="Вкл/выкл автообновление"; opt_proxy_proto="Вкл/выкл PROXY protocol"
+            opt_engine="Управление движком"; opt_view_config="Показать конфиг движка"
+            opt_port_check="Проверка доступности порта"; opt_profiles="Профили конфигурации"
+            opt_tg_urls="Пользовательские Telegram URL (для региональных блокировок)"
+            opt_rotate="Политика авторотации"; opt_tuning="Тюнинг движка (advanced)"
+            opt_language="Изменить язык"; opt_back="Назад"
+        fi
+
+        draw_header "$header"
         echo ""
-        echo -e "  ${BOLD}Port:${NC}        ${PROXY_PORT}"
-        echo -e "  ${BOLD}IP:${NC}          ${CUSTOM_IP:-$(get_public_ip) ${DIM}(auto)${NC}}"
-        echo -e "  ${BOLD}Domain:${NC}      ${PROXY_DOMAIN}"
-        echo -e "  ${BOLD}CPU:${NC}         ${PROXY_CPUS:-unlimited}"
-        echo -e "  ${BOLD}Memory:${NC}      ${PROXY_MEMORY:-unlimited}"
-        echo -e "  ${BOLD}Masking:${NC}     ${MASKING_ENABLED}$([ "$MASKING_ENABLED" = "true" ] && echo " → ${MASKING_HOST:-${PROXY_DOMAIN}}:${MASKING_PORT:-443}")"
-        echo -e "  ${BOLD}Ad-tag:${NC}      ${AD_TAG:-${DIM}not set${NC}}"
-        echo -e "  ${BOLD}Auto-update:${NC} ${AUTO_UPDATE_ENABLED}"
-        echo -e "  ${BOLD}PROXY proto:${NC} ${PROXY_PROTOCOL}$([ "$PROXY_PROTOCOL" = "true" ] && [ -n "$PROXY_PROTOCOL_TRUSTED_CIDRS" ] && echo " (trusted: ${PROXY_PROTOCOL_TRUSTED_CIDRS})")"
-        echo -e "  ${BOLD}Engine:${NC}      telemt v$(get_telemt_version)"
+        echo -e "  ${BOLD}${lbl_port}:${NC}        ${PROXY_PORT}"
+        echo -e "  ${BOLD}${lbl_ip}:${NC}          ${CUSTOM_IP:-$(get_public_ip) ${DIM}(${auto})${NC}}"
+        echo -e "  ${BOLD}${lbl_domain}:${NC}      ${PROXY_DOMAIN}"
+        echo -e "  ${BOLD}${lbl_cpu}:${NC}         ${PROXY_CPUS:-$unlimited}"
+        echo -e "  ${BOLD}${lbl_memory}:${NC}      ${PROXY_MEMORY:-$unlimited}"
+        echo -e "  ${BOLD}${lbl_masking}:${NC}     ${MASKING_ENABLED}$([ "$MASKING_ENABLED" = "true" ] && echo " → ${MASKING_HOST:-${PROXY_DOMAIN}}:${MASKING_PORT:-443}")"
+        echo -e "  ${BOLD}${lbl_adtag}:${NC}      ${AD_TAG:-${DIM}${not_set}${NC}}"
+        echo -e "  ${BOLD}${lbl_autoupdate}:${NC} ${AUTO_UPDATE_ENABLED}"
+        echo -e "  ${BOLD}${lbl_proxy_proto}:${NC} ${PROXY_PROTOCOL}$([ "$PROXY_PROTOCOL" = "true" ] && [ -n "$PROXY_PROTOCOL_TRUSTED_CIDRS" ] && echo " (trusted: ${PROXY_PROTOCOL_TRUSTED_CIDRS})")"
+        echo -e "  ${BOLD}${lbl_engine}:${NC}      telemt v$(get_telemt_version)"
+        echo -e "  ${BOLD}${lbl_language}:${NC}    $(language_name)"
         echo ""
-        echo -e "  ${DIM}[1]${NC} Change port"
-        echo -e "  ${DIM}[2]${NC} Change IP"
-        echo -e "  ${DIM}[3]${NC} Change domain"
-        echo -e "  ${DIM}[4]${NC} Change resources (CPU/RAM)"
-        echo -e "  ${DIM}[5]${NC} Toggle traffic masking"
-        echo -e "  ${DIM}[m]${NC} Set mask backend (host:port for non-proxy traffic)"
-        echo -e "  ${DIM}[b]${NC} Set mask relay byte cap"
-        echo -e "  ${DIM}[6]${NC} Set ad-tag"
-        echo -e "  ${DIM}[7]${NC} Toggle auto-update"
-        echo -e "  ${DIM}[8]${NC} Toggle PROXY protocol"
-        echo -e "  ${DIM}[9]${NC} Engine Management"
-        echo -e "  ${DIM}[v]${NC} View engine config"
-        echo -e "  ${DIM}[k]${NC} Port reachability check"
-        echo -e "  ${DIM}[r]${NC} Config profiles"
-        echo -e "  ${DIM}[u]${NC} Custom Telegram URLs (restricted regions)"
-        echo -e "  ${DIM}[A]${NC} Auto-rotate policy (current: ${SECRET_AUTO_ROTATE_DAYS:-0}d)"
-        echo -e "  ${DIM}[n]${NC} Engine tuning (advanced)"
-        echo -e "  ${DIM}[0]${NC} Back"
+        echo -e "  ${DIM}[1]${NC} ${opt_change_port}"
+        echo -e "  ${DIM}[2]${NC} ${opt_change_ip}"
+        echo -e "  ${DIM}[3]${NC} ${opt_change_domain}"
+        echo -e "  ${DIM}[4]${NC} ${opt_resources}"
+        echo -e "  ${DIM}[5]${NC} ${opt_masking}"
+        echo -e "  ${DIM}[m]${NC} ${opt_mask_backend}"
+        echo -e "  ${DIM}[b]${NC} ${opt_mask_bytes}"
+        echo -e "  ${DIM}[6]${NC} ${opt_adtag}"
+        echo -e "  ${DIM}[7]${NC} ${opt_autoupdate}"
+        echo -e "  ${DIM}[8]${NC} ${opt_proxy_proto}"
+        echo -e "  ${DIM}[9]${NC} ${opt_engine}"
+        echo -e "  ${DIM}[v]${NC} ${opt_view_config}"
+        echo -e "  ${DIM}[k]${NC} ${opt_port_check}"
+        echo -e "  ${DIM}[r]${NC} ${opt_profiles}"
+        echo -e "  ${DIM}[u]${NC} ${opt_tg_urls}"
+        echo -e "  ${DIM}[A]${NC} ${opt_rotate} (current: ${SECRET_AUTO_ROTATE_DAYS:-0}d)"
+        echo -e "  ${DIM}[n]${NC} ${opt_tuning}"
+        echo -e "  ${DIM}[l]${NC} ${opt_language}"
+        echo -e "  ${DIM}[0]${NC} ${opt_back}"
 
         local choice
         choice=$(read_choice "Choice" "0")
@@ -10574,6 +10877,7 @@ show_settings_menu() {
                 press_any_key
                 ;;
             9) show_engine_menu ;;
+            l|L) show_language_menu ;;
             m|M)
                 echo -e "  ${DIM}Non-proxy TLS traffic is forwarded to this backend.${NC}"
                 echo -e "  ${DIM}Current: ${MASKING_HOST:-${PROXY_DOMAIN}}:${MASKING_PORT:-443}${NC}"
